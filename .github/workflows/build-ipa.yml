@@ -41,15 +41,27 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             AD_HOC_CODE_SIGNING_ALLOWED=YES
 
-      - name: Garantir alinhamento do Bundle ID entre iOS e watchOS
+      - name: Garantir alinhamento do Bundle ID entre iOS e watchOS (Sideloading)
         run: |
+          TEAM_SUFFIX="X365936SGL"
           APP_PATH=$(find "$RUNNER_TEMP/Pulsr.xcarchive/Products/Applications" -maxdepth 1 -name "*.app" | head -n 1)
           IOS_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP_PATH/Info.plist")
-          echo "iOS Bundle ID: $IOS_ID"
+          SIGNED_IOS_ID="${IOS_ID}.${TEAM_SUFFIX}"
+          echo "iOS Bundle ID base: $IOS_ID"
+          echo "iOS Bundle ID esperado após assinatura: $SIGNED_IOS_ID"
+
           WATCH_APP=$(find "$APP_PATH/Watch" -maxdepth 1 -name "*.app" 2>/dev/null | head -n 1)
           if [ -n "$WATCH_APP" ]; then
-            /usr/libexec/PlistBuddy -c "Set :WKCompanionAppBundleIdentifier $IOS_ID" "$WATCH_APP/Info.plist"
-            /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier ${IOS_ID}.watchkitapp" "$WATCH_APP/Info.plist"
+            /usr/libexec/PlistBuddy -c "Set :WKCompanionAppBundleIdentifier $SIGNED_IOS_ID" "$WATCH_APP/Info.plist"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier ${SIGNED_IOS_ID}.watchkitapp" "$WATCH_APP/Info.plist"
+
+            # Atualiza também extensões internas (PlugIns), caso existam
+            for PLUGIN_PLIST in "$WATCH_APP"/PlugIns/*.appex/Info.plist; do
+              if [ -f "$PLUGIN_PLIST" ]; then
+                /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier ${SIGNED_IOS_ID}.watchkitapp.watchkitextension" "$PLUGIN_PLIST"
+              fi
+            done
+
             echo "Watch Bundle ID: $(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$WATCH_APP/Info.plist")"
             echo "Companion ID: $(/usr/libexec/PlistBuddy -c "Print :WKCompanionAppBundleIdentifier" "$WATCH_APP/Info.plist")"
           fi
