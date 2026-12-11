@@ -1,16 +1,13 @@
-name: Build Pulsr IPA (Unsigned)
+name: Build Pulsr IPA (iPhone, com HealthKit)
 
 on:
   workflow_dispatch:
 
 jobs:
   build:
-    name: Build iOS & watchOS IPA
     runs-on: macos-15
-
     steps:
-      - name: Checkout do código
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
       - name: Selecionar Xcode 26+
         run: |
@@ -20,12 +17,17 @@ jobs:
           fi
           xcodebuild -version
 
-      - name: Configurar Local.xcconfig com Bundle ID exclusivo
+      - name: Configurar Local.xcconfig
         run: |
           cp Config/Local.xcconfig.example Config/Local.xcconfig
           sed -i '' 's/BUNDLE_ID_PREFIX =.*/BUNDLE_ID_PREFIX = br.com.wancley.pulsr/' Config/Local.xcconfig
           sed -i '' 's/DEVELOPMENT_TEAM =.*/DEVELOPMENT_TEAM = /' Config/Local.xcconfig
-          cat Config/Local.xcconfig
+
+      - name: Mostrar entitlements do projeto (referência)
+        run: |
+          find . -name "*.entitlements" -not -path "./.git/*" | while read f; do
+            echo "== $f"; cat "$f"
+          done
 
       - name: Compilar (.xcarchive)
         run: |
@@ -38,44 +40,39 @@ jobs:
             -archivePath "$RUNNER_TEMP/Pulsr.xcarchive" \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            AD_HOC_CODE_SIGNING_ALLOWED=YES
+            CODE_SIGNING_ALLOWED=NO
 
-      - name: Garantir alinhamento do Bundle ID entre iOS e watchOS (Sideloading)
+      - name: Remover Watch, embutir entitlements e empacotar
         run: |
-          TEAM_SUFFIX="X365936SGL"
-          APP_PATH=$(find "$RUNNER_TEMP/Pulsr.xcarchive/Products/Applications" -maxdepth 1 -name "*.app" | head -n 1)
-          IOS_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP_PATH/Info.plist")
-          SIGNED_IOS_ID="${IOS_ID}.${TEAM_SUFFIX}"
-          echo "iOS Bundle ID base: $IOS_ID"
-          echo "iOS Bundle ID esperado após assinatura: $SIGNED_IOS_ID"
+          brew install ldid
+          APP=$(find "$RUNNER_TEMP/Pulsr.xcarchive/Products/Applications" -maxdepth 1 -name "*.app" | head -n 1)
+          rm -rf "$APP/Watch"
 
-          WATCH_APP=$(find "$APP_PATH/Watch" -maxdepth 1 -name "*.app" 2>/dev/null | head -n 1)
-          if [ -n "$WATCH_APP" ]; then
-            /usr/libexec/PlistBuddy -c "Set :WKCompanionAppBundleIdentifier $SIGNED_IOS_ID" "$WATCH_APP/Info.plist"
-            /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier ${SIGNED_IOS_ID}.watchkitapp" "$WATCH_APP/Info.plist"
+          cat > "$RUNNER_TEMP/ent.plist" <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>com.apple.developer.healthkit</key>
+            <true/>
+            <key>com.apple.developer.healthkit.access</key>
+            <array/>
+          </dict>
+          </plist>
+          EOF
 
-            # Atualiza também extensões internas (PlugIns), caso existam
-            for PLUGIN_PLIST in "$WATCH_APP"/PlugIns/*.appex/Info.plist; do
-              if [ -f "$PLUGIN_PLIST" ]; then
-                /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier ${SIGNED_IOS_ID}.watchkitapp.watchkitextension" "$PLUGIN_PLIST"
-              fi
-            done
+          EXEC=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$APP/Info.plist")
+          ldid -S"$RUNNER_TEMP/ent.plist" "$APP/$EXEC"
+          echo "Entitlements embutidos:"
+          ldid -e "$APP/$EXEC"
 
-            echo "Watch Bundle ID: $(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$WATCH_APP/Info.plist")"
-            echo "Companion ID: $(/usr/libexec/PlistBuddy -c "Print :WKCompanionAppBundleIdentifier" "$WATCH_APP/Info.plist")"
-          fi
+          mkdir -p "$RUNNER_TEMP/out/Payload"
+          cp -R "$APP" "$RUNNER_TEMP/out/Payload/"
+          cd "$RUNNER_TEMP/out"
+          zip -qry Pulsr-iphone.ipa Payload
 
-      - name: Empacotar o arquivo .ipa
-        run: |
-          mkdir -p "$RUNNER_TEMP/Payload"
-          cp -r "$RUNNER_TEMP/Pulsr.xcarchive/Products/Applications/"*.app "$RUNNER_TEMP/Payload/"
-          cd "$RUNNER_TEMP"
-          zip -r "Pulsr-unsigned.ipa" Payload
-
-      - name: Disponibilizar Pulsr.ipa para download
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: Pulsr-IPA
-          path: ${{ runner.temp }}/Pulsr-unsigned.ipa
+          name: Pulsr-IPA-iPhone
+          path: ${{ runner.temp }}/out/Pulsr-iphone.ipa
           retention-days: 7
